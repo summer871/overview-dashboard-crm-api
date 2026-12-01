@@ -215,7 +215,11 @@ function refreshRemakeFactorCache(options) {
     });
   }
 
-  writeRemakeFactorCache(payload);
+  if (requestedOptions.validatedShardMonth) {
+    payload.stats.monthCaseCoverage = getRemakeFactorMonthCaseCoverageV1350(caseRows, payload.dateRange);
+  } else {
+    writeRemakeFactorCache(payload);
+  }
   return payload;
 }
 
@@ -3388,7 +3392,7 @@ function compactRemakeFactorShardStatsV118(stats) {
   return copy;
 }
 
-function writeRemakeFactorCache(payload) {
+function writeRemakeFactorCache(payload, validatedMonth) {
   const sourcePayload = payload || {};
   const storageVersion = getRemakeFactorStorageVersionForPayloadV1350(sourcePayload);
   const rows = Array.isArray(sourcePayload.detailRows) ? sourcePayload.detailRows : (Array.isArray(sourcePayload.rows) ? sourcePayload.rows : []);
@@ -3402,6 +3406,10 @@ function writeRemakeFactorCache(payload) {
     totalRows: 0,
     stats: {}
   };
+  if (validatedMonth) {
+    assertRemakeFactorMonthPublicationV1350(validatedMonth, sourcePayload, rows, groups, existingIndex);
+    if (!groups[validatedMonth]) groups[validatedMonth] = [];
+  }
   const existingShards = existingIndex.shards || {};
   const months = Object.keys(groups).sort();
   const newShards = Object.assign({}, existingShards);
@@ -4478,10 +4486,11 @@ function rebuildRemakeFactorOneMonthToShardV123(monthKey, options) {
     maxDetailFetches: Math.max(0, Number(opts.maxDetailFetches || 900)),
     fetchProductMap: opts.fetchProductMap === undefined ? true : opts.fetchProductMap,
     fetchCustomerMap: opts.fetchCustomerMap === undefined ? true : opts.fetchCustomerMap,
-    chunkByMonth: false
+    chunkByMonth: false,
+    validatedShardMonth: opts.validatedShardMonth || ''
   });
 
-  if (result && result.ok) {
+  if (result && result.ok && !opts.validatedShardMonth) {
     result.version = remakeFactorSmartRefreshVersionV123;
     result.storageMode = remakeFactorCacheStorageModeV118;
     result.message = 'Month ' + monthKey + ' rebuilt from MagicTouch API and saved to Drive shard.';

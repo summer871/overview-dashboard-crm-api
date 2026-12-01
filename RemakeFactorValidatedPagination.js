@@ -1,6 +1,6 @@
 /**
  * Remake Factor validated QueryCases pagination.
- * Version: v1.35.0 - 2026-08-05
+ * Version: v1.35.2 - 2026-12-01
  *
  * Keeps the approved product-line Remake calculation unchanged. This override
  * changes only source retrieval and Refresh behavior:
@@ -12,7 +12,7 @@
  *   current month.
  */
 
-var remakeFactorValidationVersionV1350 = 'RemakeFactorCache v1.35.0';
+var remakeFactorValidationVersionV1350 = 'RemakeFactorCache v1.35.2';
 var remakeFactorValidationModeV1350 = 'wholeDayPartitionTotalCountValidation';
 var remakeFactorLastValidationV1350 = null;
 var remakeFactorRefreshCacheBaseV1350 = refreshRemakeFactorCache;
@@ -265,6 +265,53 @@ function fetchRemakeFactorCasesValidatedV1350(config, token) {
   };
 }
 
+function getRemakeFactorMonthCaseCoverageV1350(caseRows, dateRange) {
+  var coverage = {eligible: 0, excluded: 0, invalidSourceDates: 0, exclusionReasons: {}};
+  (caseRows || []).forEach(function(caseRow) {
+    var date = normalizeRemakeFactorDate(getRemakeFactorCaseInvoiceDate(caseRow));
+    if (!date || date < dateRange.startDate || date > dateRange.endDate) {
+      coverage.invalidSourceDates += 1;
+      return;
+    }
+    var reason = getRemakeFactorCaseExclusionReason(caseRow);
+    if (reason) {
+      coverage.excluded += 1;
+      coverage.exclusionReasons[reason] = (coverage.exclusionReasons[reason] || 0) + 1;
+    } else {
+      coverage.eligible += 1;
+    }
+  });
+  return coverage;
+}
+
+function assertRemakeFactorMonthPublicationV1350(month, payload, rows, groups, index) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new Error('Invalid validated shard month.');
+  var range = getRemakeFactorMonthRangeV120(month);
+  var stats = payload.stats || {};
+  var dates = payload.dateRange || {};
+  var coverage = stats.monthCaseCoverage || {};
+  if (!index || index.ok !== true || !index.shards) {
+    throw new Error('Validated Remake cache publication requires a readable current index.');
+  }
+  if (payload.ok !== true || !payload.generatedAt ||
+      stats.paginationValidated !== true || !Number.isInteger(stats.apiExpectedTotalCount) ||
+      stats.apiExpectedTotalCount < 0 || stats.apiExpectedTotalCount !== stats.retrievedUniqueCaseCount ||
+      stats.apiExpectedTotalCount !== stats.caseRowsFetched ||
+      dates.startDate !== range.startDate || dates.endDate !== range.endDate ||
+      stats.requestedStartDate !== range.startDate || stats.requestedEndDate !== range.endDate ||
+      stats.queryStartDate !== range.startDate || stats.queryEndDate !== range.endDate ||
+      stats.queryEndExclusiveDate !== remakeFactorAddDaysV1350(range.endDate, 1) || stats.pullOverlapDays !== 0 ||
+      !Number.isInteger(coverage.eligible) || !Number.isInteger(coverage.excluded) ||
+      coverage.invalidSourceDates !== 0 || coverage.eligible + coverage.excluded !== stats.caseRowsFetched ||
+      !Array.isArray(payload.detailRows) || stats.detailRows !== rows.length ||
+      Object.keys(groups).some(function(key) { return key !== month; })) {
+    throw new Error('Validated Remake cache publication blocked: missing or inconsistent month coverage.');
+  }
+  if (rows.length === 0 && coverage.eligible !== 0) {
+    throw new Error('Validated Remake cache publication blocked: eligible invoiced cases produced no detail rows.');
+  }
+}
+
 function refreshRemakeFactorCacheValidatedV1350(options) {
   remakeFactorLastValidationV1350 = null;
   var payload = remakeFactorRefreshCacheBaseV1350(options || {});
@@ -277,7 +324,13 @@ function refreshRemakeFactorCacheValidatedV1350(options) {
         'Monthly shard publication passed QueryCases totalCount validation.'
       ])
     });
-    writeRemakeFactorCache(payload);
+    if (options && options.validatedShardMonth) {
+      payload.stats.smartRefreshMonth = options.validatedShardMonth;
+      payload.message = 'Month ' + options.validatedShardMonth + ' rebuilt from validated MagicTouch API results.';
+    }
+    writeRemakeFactorCache(payload, options && options.validatedShardMonth);
+  } else if (options && options.validatedShardMonth) {
+    throw new Error('Validated Remake month publication requires a complete QueryCases receipt.');
   }
   return payload;
 }
@@ -312,16 +365,78 @@ function remakeFactorShardValidationV1350(index, monthKey) {
 }
 
 function rebuildRemakeFactorValidatedMonthV1350(monthKey, options) {
-  var summary = rebuildRemakeFactorOneMonthToShardV123(monthKey, options || {});
-  var validation = remakeFactorShardValidationV1350(readRemakeFactorCacheIndexV118() || {}, monthKey);
+  var summary = rebuildRemakeFactorOneMonthToShardV123(monthKey, Object.assign({}, options || {}, {
+    validatedShardMonth: monthKey
+  }));
+  var index = readRemakeFactorCacheIndexV118();
+  var validation = remakeFactorShardValidationV1350(index || {}, monthKey);
   if (!summary || summary.ok !== true) throw new Error(summary && summary.message || 'Month rebuild returned ok=false.');
   if (!validation.valid) throw new Error('Month ' + monthKey + ' rebuilt without passed pagination metadata. ' + validation.reason);
+  var shard = index && index.shards && index.shards[monthKey];
+  if (!summary.generatedAt || !shard || validation.generatedAt !== summary.generatedAt ||
+      shard.generatedAt !== summary.generatedAt || index.generatedAt !== summary.generatedAt ||
+      validation.rowCount !== summary.detailRows || shard.rowCount !== summary.detailRows ||
+      validation.expectedTotalCount !== summary.caseRowsFetched) {
+    throw new Error('Month ' + monthKey + ' did not return a fresh cache write receipt.');
+  }
   return Object.assign({}, summary, {
     validation: validation,
     paginationValidated: true,
     apiExpectedTotalCount: validation.expectedTotalCount,
     retrievedUniqueCaseCount: validation.retrievedUniqueCaseCount
   });
+}
+
+// One-time manual recovery; does not invoke the smart refresh or schedule a continuation.
+function repairRemakeFactorDecember2026Validated() {
+  var month = '2026-12';
+  var indexId = '1UpG61vys6rVc2QYr_m2IoakfBhShamiN';
+  if (ScriptApp.getScriptId() !== '19ep_9Khzq86AIdumIxVN9BfM6rMwG0cHlPaUr46CZy_xJ1ve6_CcHhmo' ||
+      getRemakeFactorCurrentMonthKeyV123() !== month ||
+      PropertiesService.getScriptProperties().getProperty(remakeFactorCacheIndexFileIdPropertyV118) !== indexId) {
+    throw new Error('December Remake recovery target or time window did not match.');
+  }
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) throw new Error('Another script operation holds the lock; no recovery started.');
+  try {
+    var before = readRemakeFactorCacheIndexV118();
+    if (!before || before.ok !== true || !remakeFactorShardValidationV1350(before, '2026-11').valid) {
+      throw new Error('December Remake recovery requires a healthy index and verified November shard.');
+    }
+    if (before.shards[month]) throw new Error('December shard already exists; no duplicate recovery started.');
+    var summary = rebuildRemakeFactorValidatedMonthV1350(month, {});
+    var after = readRemakeFactorCacheIndexV118();
+    var otherMonths = Object.keys(before.shards).sort();
+    var afterOtherMonths = Object.keys(after && after.shards || {}).filter(function(key) { return key !== month; }).sort();
+    var untouched = JSON.stringify(otherMonths) === JSON.stringify(afterOtherMonths) && otherMonths.every(function(key) {
+      return JSON.stringify(before.shards[key]) === JSON.stringify(after.shards[key]);
+    });
+    if (!untouched || !after || after.ok !== true || !after.stats ||
+        JSON.stringify(after.stats.writtenMonths) !== JSON.stringify([month]) ||
+        after.generatedAt !== summary.generatedAt) {
+      throw new Error('December Remake post-write reconciliation failed; inspect the index before any rerun.');
+    }
+    var receipt = {
+      ok: true,
+      version: remakeFactorValidationVersionV1350,
+      indexId: indexId,
+      month: month,
+      generatedAt: summary.generatedAt,
+      dateRange: after.dateRange,
+      pagesRequested: after.stats.pagesRequested,
+      expected: summary.apiExpectedTotalCount,
+      retrieved: summary.retrievedUniqueCaseCount,
+      detailRows: summary.detailRows,
+      caseCoverage: after.stats.monthCaseCoverage,
+      shardId: summary.validation.fileId,
+      writtenMonths: after.stats.writtenMonths,
+      unchangedHistoricalMonths: otherMonths.length
+    };
+    console.log(JSON.stringify(receipt));
+    return receipt;
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function refreshRemakeFactorValidatedSmartV1350(options, includeDashboardPayload = true) {
