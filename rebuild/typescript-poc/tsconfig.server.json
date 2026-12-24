@@ -1,0 +1,4 @@
+{
+  "compilerOptions": { "target": "ES2017", "lib": ["ES2017"], "module": "None", "strict": true, "skipLibCheck": true, "outFile": "build/server/Code.js", "types": [] },
+  "include": ["src/backend/**/*.ts"]
+}

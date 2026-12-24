@@ -1,0 +1,22 @@
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+
+const read = file => readFileSync(`build/appscript/${file}`, 'utf8');
+const html = read('Index.html');
+assert.match(html, /id="root"/);
+assert.match(html, /POC-0\.1\.0/);
+assert.doesNotMatch(html, /<script\b[^>]*\bsrc=|<link\b[^>]*\brel="stylesheet"/);
+const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
+assert.ok(script);
+new vm.Script(script);
+let fileName, title;
+const sandbox = vm.createContext({ HtmlService: { createHtmlOutputFromFile(name) { fileName=name; return {setTitle(value) { title=value; return {fileName,title}; }}; } } });
+new vm.Script(read('Code.js')).runInContext(sandbox);
+assert.equal(sandbox.getProofStatus().version, 'POC-0.1.0');
+assert.equal(sandbox.getProofStatus().ok, true);
+sandbox.doGet(); assert.equal(fileName, 'Index'); assert.equal(title, 'TypeScript Apps Script Proof');
+assert.equal(JSON.parse(read('appsscript.json')).runtimeVersion,'V8');
+for (const name of ['Index.html','Code.js','appsscript.json']) console.log(name, Buffer.byteLength(read(name)), createHash('sha256').update(read(name)).digest('hex'));
+console.log('LOCAL_BUILD_CHECKS_PASSED; LIVE_APPS_SCRIPT_UNPROVEN');

@@ -1,0 +1,6 @@
+/node_modules/
+/.toolchain/
+/build/*
+!/build/appscript/
+/.clasp.json
+/.clasprc.json
